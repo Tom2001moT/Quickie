@@ -1,0 +1,300 @@
+Product Requirements Document (PRD)
+
+Project Name: Hyper-Local Multi-Vendor Marketplace (Ref: "Basket Bites Tvm")
+Tech Stack: React.js (Frontend), Google Firebase (Firestore Database, Authentication, Storage, Hosting)
+Platform: Web (Responsive Desktop & Mobile)
+
+1. Product Overview
+
+This project is a full-stack, hyper-local e-commerce web application designed to host multiple independent vendors. The platform allows vendors to independently manage their inventories and orders through a dedicated panel, while an overarching Admin panel maintains platform control. Customers can browse, cart, and purchase items from these various local shops. Everything is strictly sandboxed using Firebase Firestore to ensure vendors cannot interfere with one another's catalogs or orders.
+
+2. Target Audience & User Roles
+
+The platform caters to three distinct user types, each requiring specific authentication roles and access levels defined in Firestore:
+
+Customers: End-users browsing the platform to order local goods.
+
+Vendors (Shop Keepers): Local business owners managing their catalog, updating stock, and processing incoming orders specific to their shop.
+
+Super Admin: The platform owner who manages vendor onboarding, global platform settings, and monitors overarching transactions.
+
+3. Core Feature Specifications
+
+3.1 Customer Portal (Public / Authenticated)
+
+Authentication: Google Sign-in and standard Email/Password via Firebase Auth.
+
+Shop & Product Browsing: View available shops (vendors) and browse their specific product catalogs.
+
+Search & Filtering: Global search for products and shops.
+
+Checkout & Delivery: Interactive location pinning for precise delivery addresses, cart management, and secure checkout.
+
+Order Tracking: Real-time order status updates utilizing Firestore listeners.
+
+3.2 Vendor Panel (Restricted Access)
+
+Vendor Dashboard: High-level metrics (sales, active orders, out-of-stock items) for their specific shop.
+
+Product Management (CRUD): * Add new products with images (uploaded to Firebase Storage).
+
+Edit pricing, descriptions, and stock levels.
+
+Crucial Isolation: Vendors can only see and edit products tagged with their unique vendorId.
+
+Order Management: Accept, reject, or update the delivery status of orders placed strictly at their shop.
+
+3.3 Super Admin Panel (Restricted Access)
+
+Global Dashboard: View total platform revenue, total users, and active vendors.
+
+Vendor Management: Approve new vendor registrations, suspend active vendors, or delete shops violating terms.
+
+Global Order Oversight: View all platform orders for dispute resolution.
+
+4. Firebase Architecture & Database Schema
+
+To ensure vendors cannot harm or modify other vendors' products, the Firestore database structure strictly binds records to user UIDs.
+
+4.1 Firestore Collections
+
+users: { uid, role: "admin" | "vendor" | "customer", name, email, phone, address }
+
+shops: { shopId, vendorId, shopName, location, status: "active" | "pending", logoUrl }
+
+products: { productId, vendorId, shopId, name, price, stock, category, imageUrl, isAvailable }
+
+orders: { orderId, customerId, vendorId, items: [], totalAmount, deliveryAddress, status: "pending" | "accepted" | "delivered", timestamp }
+
+5. Firebase Security Rules (Vendor Lockdown)
+
+These rules act as the absolute source of truth for platform security. They guarantee that even if the React frontend is bypassed, the database will reject unauthorized read/write attempts.
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper Functions
+    function isAuthenticated() { return request.auth != null; }
+    function isOwner(userId) { return isAuthenticated() && request.auth.uid == userId; }
+    function isAdmin() { return isAuthenticated() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'; }
+    function isVendor() { return isAuthenticated() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'vendor'; }
+
+    // 1. Users Collection
+    match /users/{userId} {
+      allow read, update: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      allow delete: if isAdmin();
+    }
+
+    // 2. Shops Collection
+    match /shops/{shopId} {
+      allow read: if resource.data.status == 'active' || isAdmin() || isOwner(resource.data.vendorId);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isVendor() && isOwner(resource.data.vendorId) && request.resource.data.vendorId == resource.data.vendorId);
+    }
+
+    // 3. Products Collection (Strict Vendor Isolation)
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isVendor() && request.resource.data.vendorId == request.auth.uid;
+      allow update: if isAdmin() || (isVendor() && isOwner(resource.data.vendorId) && request.resource.data.vendorId == request.auth.uid);
+      allow delete: if isAdmin() || (isVendor() && isOwner(resource.data.vendorId));
+    }
+
+    // 4. Orders Collection
+    match /orders/{orderId} {
+      allow read: if isAdmin() || isOwner(resource.data.customerId) || (isVendor() && isOwner(resource.data.vendorId));
+      allow create: if isAuthenticated() && request.resource.data.customerId == request.auth.uid;
+      allow update: if isAdmin() || (isVendor() && isOwner(resource.data.vendorId));
+      allow delete: if isAdmin();
+    }
+  }
+}
+
+
+6. React Application Architecture
+
+To maintain a clean separation of concerns for the three different user roles, the React frontend should follow a feature-based folder structure.
+
+6.1 Folder Structure (/src)
+
+src/
+├── assets/                 # Static assets (images, global CSS, icons)
+├── components/             # Reusable UI components
+│   ├── ui/                 # Dumb/Stateless components (Buttons, Modals, Inputs, Loaders)
+│   └── layout/             # Navbar, Sidebar, Footer components
+├── config/                 # Configuration files
+│   └── firebase.js         # Firebase initialization and export of services (auth, db, storage)
+├── context/                # React Context providers
+│   ├── AuthContext.jsx     # Manages user session and role (admin, vendor, customer)
+│   └── CartContext.jsx     # Manages shopping cart state for customers
+├── hooks/                  # Custom React Hooks for Firebase interactions (See Section 7)
+│   ├── useAuth.js
+│   ├── useProducts.js
+│   └── useOrders.js
+├── pages/                  # Route-level components grouped by role
+│   ├── admin/              # Super Admin views (Dashboard, Vendor Management)
+│   ├── vendor/             # Vendor views (Dashboard, Product CRUD, Order Management)
+│   ├── customer/           # Public/Customer views (Home, ShopList, ProductDetails, Cart, Checkout)
+│   └── auth/               # Login, Register, Forgot Password
+├── routes/                 # Routing logic
+│   ├── AppRoutes.jsx       # Main router setup
+│   ├── ProtectedRoute.jsx  # Route guard for authenticated users
+│   └── RoleRoute.jsx       # Route guard for specific roles (e.g., block customers from vendor pages)
+├── utils/                  # Helper functions (currency formatting, date parsing)
+├── App.jsx                 # Root component
+└── main.jsx                # React DOM entry point
+
+
+7. Custom Firebase Data Fetching Hooks (Drafts)
+
+These custom React Hooks abstract Firestore queries, keeping components clean and DRY. They use onSnapshot for real-time updates and strictly adhere to the security rules.
+
+7.1 useAuth Hook
+
+Listens to Firebase Auth state changes and fetches the user's role document from the users collection to handle role-based routing.
+
+// src/hooks/useAuth.js
+import { useState, useEffect } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from '../config/firebase';
+
+export const useAuth = () => {
+  const [user, setUser] = useState(null);
+  const [role, setRole] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (currentUser) {
+        setUser(currentUser);
+        // Fetch custom role from Firestore
+        const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
+        if (userDoc.exists()) {
+          setRole(userDoc.data().role);
+        } else {
+          setRole('customer'); // Default fallback
+        }
+      } else {
+        setUser(null);
+        setRole(null);
+      }
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  return { user, role, loading };
+};
+
+
+7.2 useProducts Hook
+
+A dynamic hook that can be used by both the Customer (to view a shop's active products) and the Vendor (to view and manage their own inventory).
+
+// src/hooks/useProducts.js
+import { useState, useEffect } from 'react';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { db } from '../config/firebase';
+
+export const useProducts = (filterType, filterId) => {
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!filterId) return;
+
+    let q;
+    const productsRef = collection(db, 'products');
+
+    if (filterType === 'vendor') {
+      // Vendor Panel: Fetch ALL products belonging to this vendor
+      q = query(productsRef, where('vendorId', '==', filterId));
+    } else if (filterType === 'shop') {
+      // Customer View: Fetch only AVAILABLE products for a specific shop
+      q = query(productsRef, where('shopId', '==', filterId), where('isAvailable', '==', true));
+    }
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const productsData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+      setProducts(productsData);
+      setLoading(false);
+    }, (error) => {
+      console.error("Error fetching products:", error);
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [filterType, filterId]);
+
+  return { products, loading };
+};
+
+
+7.3 useOrders Hook
+
+Fetches orders dynamically based on the user's role. It listens for real-time updates so vendors hear a "ding" when a new order arrives, and customers see their order status change instantly.
+
+// src/hooks/useOrders.js
+import { useState, useEffect } from 'react';
+import { collection, query, where, onSnapshot, orderBy } from 'firebase/firestore';
+import { db } from '../config/firebase';
+
+export const useOrders = (userId, role) => {
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!userId || !role) return;
+
+    const ordersRef = collection(db, 'orders');
+    let q;
+
+    switch (role) {
+      case 'customer':
+        q = query(ordersRef, where('customerId', '==', userId), orderBy('timestamp', 'desc'));
+        break;
+      case 'vendor':
+        q = query(ordersRef, where('vendorId', '==', userId), orderBy('timestamp', 'desc'));
+        break;
+      case 'admin':
+        q = query(ordersRef, orderBy('timestamp', 'desc'));
+        break;
+      default:
+        return;
+    }
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const ordersData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+      setOrders(ordersData);
+      setLoading(false);
+    }, (error) => {
+      console.error("Error fetching orders:", error);
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [userId, role]);
+
+  return { orders, loading };
+};
+
+
+8. Technology & Deployment Strategy
+
+Frontend Framework: React.js (Bootstrapped with Vite for speed and optimized builds).
+
+Styling: Tailwind CSS for rapid, responsive UI development across all panels.
+
+Database & Auth: Google Firebase (Firestore, Auth, Storage).
+
+Hosting: Firebase Hosting (allows easy integration with Firebase CLI and GitHub Actions for CI/CD).

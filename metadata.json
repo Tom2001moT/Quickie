@@ -1,0 +1,7 @@
+{
+  "name": "Fresh to Cook",
+  "description": "A premium e-commerce platform for fresh fish and chicken delivery with real-time tracking and admin management.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
